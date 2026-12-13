@@ -28,6 +28,13 @@ jobs:
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name 'SecurityLayer' -Value 2
           Enable-NetFirewallRule -DisplayGroup 'Remote Desktop'
           $pw = ConvertTo-SecureString -AsPlainText '${{ secrets.RDP_PASSWORD }}' -Force
+          if (-not (Get-LocalUser -Name 'riyad' -ErrorAction SilentlyContinue)) {
+            New-LocalUser -Name 'riyad' -Password $pw -FullName 'Riyad' -PasswordNeverExpires
+          } else {
+            Set-LocalUser -Name 'riyad' -Password $pw
+          }
+          net localgroup 'Administrators' riyad /add 2>$null
+          net localgroup 'Remote Desktop Users' riyad /add 2>$null
           Set-LocalUser -Name 'runneradmin' -Password $pw
           net localgroup 'Remote Desktop Users' runneradmin /add 2>$null
           Get-NetTCPConnection -LocalPort 3389 -State Listen | Select-Object -First 1
@@ -66,7 +73,7 @@ jobs:
           ### 🖥️ RDP প্রস্তুত (LA VPS IP দিয়ে)
           - **Host:** ``23.95.243.81``
           - **Port:** ``${{ inputs.tunnel_port }}``
-          - **User:** ``runneradmin``
+          - **User:** ``riyad`` (ব্যাকআপ: ``runneradmin``)
           - **Connect:** ``mstsc /v:23.95.243.81:${{ inputs.tunnel_port }}``
           - **সময়:** ${{ inputs.duration_minutes }} মিনিট
           "@ >> $env:GITHUB_STEP_SUMMARY
