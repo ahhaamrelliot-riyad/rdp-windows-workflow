@@ -1,10 +1,83 @@
-name: Windows Runner
-on: [workflow_dispatch]
+name: Windows RDP (Tailscale)
+
+on:
+  workflow_dispatch:
+    inputs:
+      duration_minutes:
+        description: 'কত মিনিট RDP চালু থাকবে (সর্বোচ্চ ৩৪০)'
+        required: false
+        default: '330'
+
 jobs:
-  SSH:
+  rdp:
+    name: Windows RDP
     runs-on: windows-latest
     timeout-minutes: 360
+
     steps:
-    - uses: actions/checkout@v2
-    - name: Setup ssh session
-      uses: mxschmitt/action-tmate@v3
+      - name: Enable Remote Desktop
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name 'fDenyTSConnections' -Value 0
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name 'UserAuthentication' -Value 1
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name 'SecurityLayer' -Value 2
+          Enable-NetFirewallRule -DisplayGroup 'Remote Desktop'
+          $pw = ConvertTo-SecureString -AsPlainText '${{ secrets.RDP_PASSWORD }}' -Force
+          Set-LocalUser -Name 'runneradmin' -Password $pw
+          net localgroup 'Remote Desktop Users' runneradmin /add 2>$null
+          Write-Host 'RDP সেটআপ শেষ'
+
+      - name: Install Tailscale
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ts = 'C:\Program Files\Tailscale\tailscale.exe'
+          if (-not (Test-Path $ts)) {
+            winget install --id Tailscale.Tailscale -e --silent --accept-package-agreements --accept-source-agreements
+          }
+          for ($i = 0; $i -lt 40; $i++) {
+            if (Test-Path $ts) { break }
+            Start-Sleep -Seconds 5
+          }
+          if (-not (Test-Path $ts)) { throw 'Tailscale ইনস্টল হয়নি' }
+          Start-Service Tailscale -ErrorAction SilentlyContinue
+          Start-Sleep -Seconds 8
+          Write-Host 'Tailscale ইনস্টল হয়েছে'
+
+      - name: Join Tailscale
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ts = 'C:\Program Files\Tailscale\tailscale.exe'
+          & $ts up --authkey '${{ secrets.TS_AUTHKEY }}' --hostname "gh-rdp-${{ github.run_id }}" --ephemeral --accept-routes=false 2>&1 | Out-String | Write-Host
+          Start-Sleep -Seconds 10
+          $ip = (& $ts ip -4 | Select-Object -First 1).Trim()
+          if (-not $ip) { throw 'Tailscale IP পাওয়া যায়নি' }
+          "RDP_HOST=$ip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & $ts status
+          Write-Host "Tailscale IP: $ip"
+
+      - name: Connection details
+        shell: pwsh
+        run: |
+          @"
+          ### 🖥️ RDP প্রস্তুত
+          - **Host:** ``${{ env.RDP_HOST }}``
+          - **Port:** ``3389``
+          - **User:** ``runneradmin``
+          - **সময়:** ${{ inputs.duration_minutes }} মিনিট
+          - **সংযোগ (PowerShell):** ``mstsc /v:${{ env.RDP_HOST }}:3389``
+          "@ >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Keep alive
+        shell: pwsh
+        run: |
+          $min = [int]'${{ inputs.duration_minutes }}'
+          if ($min -gt 340) { $min = 340 }
+          $end = (Get-Date).AddMinutes($min)
+          while ((Get-Date) -lt $end) {
+            $left = [int]($end - (Get-Date)).TotalMinutes
+            Write-Host "RDP চালু — বাকি $left মিনিট | Host $env:RDP_HOST"
+            Start-Sleep -Seconds 300
+          }
