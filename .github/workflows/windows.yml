@@ -1,4 +1,4 @@
-name: Windows RDP (Tailscale)
+name: Windows RDP (VPS tunnel)
 
 on:
   workflow_dispatch:
@@ -7,6 +7,10 @@ on:
         description: 'কত মিনিট RDP চালু থাকবে (সর্বোচ্চ ৩৪০)'
         required: false
         default: '330'
+      tunnel_port:
+        description: 'LA VPS-এ কোন পোর্টে খুলবে'
+        required: false
+        default: '33890'
 
 jobs:
   rdp:
@@ -26,48 +30,45 @@ jobs:
           $pw = ConvertTo-SecureString -AsPlainText '${{ secrets.RDP_PASSWORD }}' -Force
           Set-LocalUser -Name 'runneradmin' -Password $pw
           net localgroup 'Remote Desktop Users' runneradmin /add 2>$null
-          Write-Host 'RDP সেটআপ শেষ'
+          Get-NetTCPConnection -LocalPort 3389 -State Listen | Select-Object -First 1
+          Write-Host 'RDP চালু হয়েছে'
 
-      - name: Install Tailscale
+      - name: Open reverse tunnel to LA VPS
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $ts = 'C:\Program Files\Tailscale\tailscale.exe'
-          if (-not (Test-Path $ts)) {
-            winget install --id Tailscale.Tailscale -e --silent --accept-package-agreements --accept-source-agreements
-          }
-          for ($i = 0; $i -lt 40; $i++) {
-            if (Test-Path $ts) { break }
-            Start-Sleep -Seconds 5
-          }
-          if (-not (Test-Path $ts)) { throw 'Tailscale ইনস্টল হয়নি' }
-          Start-Service Tailscale -ErrorAction SilentlyContinue
-          Start-Sleep -Seconds 8
-          Write-Host 'Tailscale ইনস্টল হয়েছে'
+          $key = "$env:TEMP\rdpkey"
+          '${{ secrets.SSH_KEY }}' | Out-File -FilePath $key -Encoding ascii
+          icacls $key /inheritance:r /grant:r "$($env:USERNAME):(R)" | Out-Null
 
-      - name: Join Tailscale
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $ts = 'C:\Program Files\Tailscale\tailscale.exe'
-          & $ts up --authkey '${{ secrets.TS_AUTHKEY }}' --hostname "gh-rdp-${{ github.run_id }}" --ephemeral --accept-routes=false 2>&1 | Out-String | Write-Host
-          Start-Sleep -Seconds 10
-          $ip = (& $ts ip -4 | Select-Object -First 1).Trim()
-          if (-not $ip) { throw 'Tailscale IP পাওয়া যায়নি' }
-          "RDP_HOST=$ip" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          & $ts status
-          Write-Host "Tailscale IP: $ip"
+          $port = '${{ inputs.tunnel_port }}'
+          $args = @(
+            '-i', $key,
+            '-o', 'StrictHostKeyChecking=no',
+            '-o', 'UserKnownHostsFile=NUL',
+            '-o', 'ServerAliveInterval=30',
+            '-o', 'ServerAliveCountMax=3',
+            '-o', 'ExitOnForwardFailure=yes',
+            '-N',
+            '-R', "0.0.0.0:$port`:localhost:3389",
+            'rdptunnel@23.95.243.81'
+          )
+          $p = Start-Process -FilePath 'ssh.exe' -ArgumentList $args -PassThru -WindowStyle Hidden
+          Start-Sleep -Seconds 12
+          if ($p.HasExited) { throw "SSH tunnel বন্ধ হয়ে গেছে (exit $($p.ExitCode))" }
+          "TUNNEL_PID=$($p.Id)" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Tunnel চলছে (PID $($p.Id)), VPS পোর্ট $port"
 
       - name: Connection details
         shell: pwsh
         run: |
           @"
-          ### 🖥️ RDP প্রস্তুত
-          - **Host:** ``${{ env.RDP_HOST }}``
-          - **Port:** ``3389``
+          ### 🖥️ RDP প্রস্তুত (LA VPS IP দিয়ে)
+          - **Host:** ``23.95.243.81``
+          - **Port:** ``${{ inputs.tunnel_port }}``
           - **User:** ``runneradmin``
+          - **Connect:** ``mstsc /v:23.95.243.81:${{ inputs.tunnel_port }}``
           - **সময়:** ${{ inputs.duration_minutes }} মিনিট
-          - **সংযোগ (PowerShell):** ``mstsc /v:${{ env.RDP_HOST }}:3389``
           "@ >> $env:GITHUB_STEP_SUMMARY
 
       - name: Keep alive
@@ -77,7 +78,9 @@ jobs:
           if ($min -gt 340) { $min = 340 }
           $end = (Get-Date).AddMinutes($min)
           while ((Get-Date) -lt $end) {
+            $alive = Get-Process -Id $env:TUNNEL_PID -ErrorAction SilentlyContinue
+            if (-not $alive) { throw 'জানালা বন্ধ: SSH tunnel মরে গেছে' }
             $left = [int]($end - (Get-Date)).TotalMinutes
-            Write-Host "RDP চালু — বাকি $left মিনিট | Host $env:RDP_HOST"
+            Write-Host "RDP চালু — বাকি $left মিনিট | 23.95.243.81:${{ inputs.tunnel_port }}"
             Start-Sleep -Seconds 300
           }
