@@ -10,7 +10,7 @@ on:
       tunnel_port:
         description: 'LA VPS-এ কোন পোর্টে খুলবে'
         required: false
-        default: '33890'
+        default: '30405'
 
 jobs:
   rdp:
